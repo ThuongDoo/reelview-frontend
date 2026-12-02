@@ -41,3 +41,33 @@ tr.clickable:hover td { background: #f7f9fc; }
 #status-note { margin: 0 0 12px; }
 .small { font-size: 12px; margin-top: 12px; }
 .badge.never { background: #eef0f3; color: var(--muted); }
+
+/* ===== Tăng trưởng lượt xem ===== */
+.growth { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px 20px 12px; margin-bottom: 16px; }
+.growth-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.growth-head h3 { margin: 0; font-size: 15px; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.seg button { border: 0; background: var(--card); padding: 5px 12px; font: inherit; font-size: 13px; color: var(--muted); cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button:hover { background: #f0f2f5; color: var(--text); }
+.seg button.on { background: #e7f0fe; color: var(--primary); font-weight: 600; }
+.tiles { display: flex; gap: 40px; margin: 14px 0 4px; flex-wrap: wrap; }
+.tile .label { font-size: 13px; color: var(--muted); }
+.tile .value { font-size: 28px; font-weight: 600; line-height: 1.2; }
+.tile.hero .value { font-size: 40px; }
+.chart-wrap { position: relative; margin-top: 8px; }
+.chart-wrap svg { display: block; width: 100%; }
+.chart-wrap .axis { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart-wrap .grid { stroke: #eceef1; stroke-width: 1; }
+.chart-wrap .base { stroke: #d5d8dc; stroke-width: 1; }
+.chart-wrap .bar { fill: var(--primary); }
+.chart-wrap .band { fill: transparent; }
+.chart-wrap .band.hover { fill: #f0f4fb; }
+.tooltip { position: absolute; pointer-events: none; background: #1c1e21; color: #fff; font-size: 12px; padding: 6px 9px; border-radius: 6px; white-space: nowrap; transform: translate(-50%, -100%); margin-top: -8px; }
+.tooltip b { font-weight: 600; }
+.growth-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 4px; }
+.growth-foot .note { font-size: 12px; color: var(--muted); }
+.linkbtn { border: 0; background: none; color: var(--primary); cursor: pointer; font: inherit; font-size: 13px; padding: 0; }
+.growth table { margin-top: 8px; }
+.up { color: var(--ok); }
+.actions { display: flex; gap: 6px; justify-content: flex-end; }

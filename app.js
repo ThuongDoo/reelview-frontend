@@ -1,10 +1,11 @@
 // ===================== Cấu hình =====================
 const SCAN_EVERY_MS = 24 * 3600_000; // tự quét lại page sau 24h
-const REFRESH_DAYS = 7; // từ lần 2 chỉ cập nhật reels đăng trong 7 ngày gần nhất
+// Mỗi lần quét cập nhật N reels mới nhất (25 reels/lượt gọi -> 100 reels = 4 lượt gọi/page),
+// để lượt xem tăng của cả reels cũ cũng được ghi lại cho biểu đồ tăng trưởng.
 const MAX_REELS_PER_SCAN = 100;
 const CONCURRENCY = 2; // số page quét song song từ trình duyệt này
 const MANUAL_COOLDOWN_MS = 10 * 60_000;
-const HISTORY_LIMIT = 90; // số mốc lịch sử giữ lại cho mỗi reel
+const HISTORY_DAYS = 120; // lịch sử: mỗi ngày giữ 1 mốc (lần quét cuối trong ngày), tối đa 120 ngày
 
 // ===================== Tiện ích =====================
 const $ = (s) => document.querySelector(s);
@@ -72,11 +73,14 @@ const store = (() => {
             updated_at: ts,
           };
           const history = prev?.history ?? [];
+          const point = { ts, views: cur.views, likes: cur.likes, comments: cur.comments };
           const last = history.at(-1);
-          if (!last || last.views !== cur.views || last.likes !== cur.likes || last.comments !== cur.comments) {
-            history.push({ ts, views: cur.views, likes: cur.likes, comments: cur.comments });
+          if (last && new Date(last.ts).toDateString() === new Date(ts).toDateString()) {
+            history[history.length - 1] = point; // cùng ngày -> ghi đè, mỗi ngày 1 mốc
+          } else {
+            history.push(point);
           }
-          s.put({ ...cur, history: history.slice(-HISTORY_LIMIT) });
+          s.put({ ...cur, history: history.slice(-HISTORY_DAYS) });
         };
       }
       return done(t);
@@ -152,7 +156,8 @@ function retryLater(id, at) {
 /** Quét 1 page: gọi backend từng lô 25 reels, lưu vào IndexedDB */
 async function scanPage(id) {
   const meta = await getMeta(id);
-  const sinceMs = meta.fullScanned ? Date.now() - REFRESH_DAYS * 86400_000 : 0;
+  meta.firstScannedAt ??= Date.now(); // mốc bắt đầu theo dõi, dùng cho tính tăng trưởng
+  const sinceMs = 0;
   let after = null;
   let count = 0;
   const fail = async (status, error, retryAt = null) => {
@@ -206,13 +211,24 @@ async function autoScan() {
 // ===================== Giao diện =====================
 let currentPage = null;
 let reels = [];
-let sort = { key: 'created_time', dir: -1 };
+let reelSort = { key: 'views', dir: -1 };
+let pageSort = { key: 'gain', dir: -1 };
+let period = Number(localStorage.getItem('reelview.period')) || 7;
 let renderTimer = null;
 
 function scheduleRender() {
   clearTimeout(renderTimer);
-  renderTimer = setTimeout(() => (currentPage ? null : renderPages()), 300);
+  renderTimer = setTimeout(() => (currentPage ? renderPageDetail() : renderPages()), 300);
 }
+
+function setPeriod(days) {
+  period = days;
+  localStorage.setItem('reelview.period', String(days));
+  currentPage ? renderPageDetail() : renderPages();
+}
+
+const byNum = (sort) => (a, b) => ((a[sort.key] ?? -Infinity) - (b[sort.key] ?? -Infinity)) * sort.dir || 0;
+const fmtGain = (n) => (n == null ? '—' : n > 0 ? `<span class="up">+${fmtNum(n)}</span>` : fmtNum(n));
 
 function showError(msg) {
   $('#error').textContent = msg;
@@ -245,17 +261,34 @@ async function init() {
     await renderPages();
     await autoScan();
     setInterval(autoScan, 5 * 60_000); // trong lúc mở web, cứ 5 phút kiểm tra page nào đến hạn
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(scheduleRender, 200);
+    });
   } catch (e) {
     if (e.unauth) show('#login');
     else showError('Không kết nối được máy chủ. Máy chủ miễn phí có thể đang khởi động, vui lòng tải lại sau ít phút.');
   }
 }
 
+// ----- Danh sách page + tăng trưởng tổng -----
 async function renderPages() {
   const [allReels, metas] = await Promise.all([store.getAll('reels'), store.getAll('meta')]);
+  const myIds = new Set(serverPages.map((p) => p.id));
+  const mine = allReels.filter((r) => myIds.has(r.page_id));
   const metaById = new Map(metas.map((m) => [m.id, m]));
+  const growth = computeGrowth(mine, trackStartsOf(mine, metas), period);
+
+  renderGrowth($('#growth-all'), {
+    title: 'Tăng trưởng lượt xem · tất cả page',
+    data: growth,
+    period,
+    onPeriod: setPeriod,
+  });
+
   const agg = new Map();
-  for (const r of allReels) {
+  for (const r of mine) {
     const a = agg.get(r.page_id) ?? { count: 0, views: 0, likes: 0, comments: 0 };
     a.count++;
     a.views += r.views ?? 0;
@@ -272,12 +305,19 @@ async function renderPages() {
 
   const tbody = $('#pages tbody');
   if (!serverPages.length) {
-    tbody.innerHTML = `<tr><td colspan="8" class="muted">Không có page nào. Hãy bấm "Đồng bộ lại page" và chọn các page cần theo dõi khi Facebook hỏi quyền.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="muted">Không có page nào. Hãy bấm "Đồng bộ lại page" và chọn các page cần theo dõi khi Facebook hỏi quyền.</td></tr>`;
     return;
   }
-  tbody.innerHTML = serverPages.map((p) => {
-    const m = metaById.get(p.id) ?? {};
-    const a = agg.get(p.id) ?? { count: 0, views: 0, likes: 0, comments: 0 };
+  const rows = serverPages.map((p) => ({
+    ...p,
+    ...(agg.get(p.id) ?? { count: 0, views: 0, likes: 0, comments: 0 }),
+    gain: growth.gainByPage.get(p.id) ?? 0,
+    meta: metaById.get(p.id) ?? {},
+  }));
+  rows.sort(byNum(pageSort));
+
+  tbody.innerHTML = rows.map((p) => {
+    const m = p.meta;
     const status = live.get(p.id) ?? (p.status === 'token_invalid' ? 'token_invalid' : m.status ?? 'never');
     const tip = status === 'throttled' && m.retryAt ? `${m.lastError || ''} (thử lại lúc ${fmtTime(m.retryAt)})` : m.lastError || '';
     const busy = live.has(p.id) || status === 'token_invalid';
@@ -285,15 +325,26 @@ async function renderPages() {
     <tr class="clickable" data-id="${esc(p.id)}" data-name="${esc(p.name)}">
       <td><div class="page-cell">${p.picture ? `<img src="${esc(p.picture)}" alt="">` : ''}<span>${esc(p.name)}</span></div></td>
       <td><span class="badge ${esc(status)}" title="${esc(tip)}">${STATUS[status] || esc(status)}</span></td>
-      <td class="num">${fmtNum(a.count)}</td>
-      <td class="num">${fmtNum(a.views)}</td>
-      <td class="num">${fmtNum(a.likes)}</td>
-      <td class="num">${fmtNum(a.comments)}</td>
+      <td class="num">${fmtNum(p.count)}</td>
+      <td class="num">${fmtNum(p.views)}</td>
+      <td class="num">${fmtGain(p.gain)}</td>
+      <td class="num">${fmtNum(p.likes)}</td>
+      <td class="num">${fmtNum(p.comments)}</td>
       <td>${fmtDate(m.lastScannedAt)}</td>
-      <td><button class="btn small scan" data-id="${esc(p.id)}" ${busy ? 'disabled' : ''}>Quét ngay</button></td>
+      <td><div class="actions">
+        <button class="btn small detail">Chi tiết</button>
+        <button class="btn small scan" data-id="${esc(p.id)}" ${busy ? 'disabled' : ''}>Quét ngay</button>
+      </div></td>
     </tr>`;
   }).join('');
 }
+
+$('#pages thead').addEventListener('click', (e) => {
+  const key = e.target.closest('th[data-sort]')?.dataset.sort;
+  if (!key) return;
+  pageSort = { key, dir: pageSort.key === key ? -pageSort.dir : -1 };
+  renderPages();
+});
 
 $('#pages tbody').addEventListener('click', async (e) => {
   const btn = e.target.closest('button.scan');
@@ -346,19 +397,28 @@ $('#import-file').onchange = async (e) => {
   }
 };
 
-// ----- Chi tiết reels của 1 page -----
-function growth24h(r) {
-  const h = r.history ?? [];
-  const cutoff = Date.now() - 24 * 3600_000;
-  const base = [...h].reverse().find((x) => x.ts <= cutoff);
-  return base && r.views != null && base.views != null ? r.views - base.views : null;
-}
-
-async function openPage(id, name) {
+// ----- Chi tiết 1 page: tăng trưởng + danh sách reels -----
+function openPage(id, name) {
   currentPage = { id, name };
   $('#reels-title').textContent = name;
+  $('#reels tbody').innerHTML = '<tr><td colspan="7" class="muted">Đang tải…</td></tr>';
   show('#reels-view');
-  reels = (await store.reelsOf(id)).map((r) => ({ ...r, growth: growth24h(r) }));
+  window.scrollTo(0, 0);
+  renderPageDetail();
+}
+
+async function renderPageDetail() {
+  if (!currentPage) return;
+  const { id, name } = currentPage;
+  const [pageReels, meta] = await Promise.all([store.reelsOf(id), store.get('meta', id)]);
+  const growth = computeGrowth(pageReels, trackStartsOf(pageReels, meta ? [meta] : []), period);
+  renderGrowth($('#growth-page'), {
+    title: `Tăng trưởng lượt xem · ${esc(name)}`,
+    data: growth,
+    period,
+    onPeriod: setPeriod,
+  });
+  reels = pageReels.map((r) => ({ ...r, gain: growth.gainByReel.get(r.id) ?? 0 }));
   renderReels();
 }
 
@@ -368,13 +428,12 @@ function renderReels() {
     tbody.innerHTML = '<tr><td colspan="7" class="muted">Chưa có dữ liệu. Page có thể đang chờ quét.</td></tr>';
     return;
   }
-  const sorted = [...reels].sort((a, b) => ((a[sort.key] ?? -Infinity) - (b[sort.key] ?? -Infinity)) * sort.dir || 0);
-  tbody.innerHTML = sorted.map((r) => `
+  tbody.innerHTML = [...reels].sort(byNum(reelSort)).map((r) => `
     <tr>
       <td>${fmtDate(r.created_time)}</td>
       <td class="desc" title="${esc(r.description)}">${esc(r.description) || '<span class="muted">(không có mô tả)</span>'}</td>
       <td class="num">${fmtNum(r.views)}</td>
-      <td class="num">${r.growth == null ? '—' : (r.growth > 0 ? '+' : '') + fmtNum(r.growth)}</td>
+      <td class="num">${fmtGain(r.gain)}</td>
       <td class="num">${fmtNum(r.likes)}</td>
       <td class="num">${fmtNum(r.comments)}</td>
       <td>${r.permalink ? `<a href="${esc(r.permalink)}" target="_blank" rel="noopener">Xem</a>` : ''}</td>
@@ -384,16 +443,17 @@ function renderReels() {
 $('#reels thead').addEventListener('click', (e) => {
   const key = e.target.closest('th[data-sort]')?.dataset.sort;
   if (!key) return;
-  sort = { key, dir: sort.key === key ? -sort.dir : -1 };
+  reelSort = { key, dir: reelSort.key === key ? -reelSort.dir : -1 };
   renderReels();
 });
 
 $('#csv').onclick = () => {
+  const label = PERIODS.find((p) => p.days === period)?.label ?? `${period} ngày`;
   const cell = (v) => (v == null ? '' : `"${String(v).replace(/"/g, '""')}"`);
-  const lines = [['Link', 'Mô tả', 'Ngày đăng', 'Thời lượng (s)', 'Lượt xem', 'Tăng 24h', 'Lượt thích', 'Bình luận'].join(',')];
-  for (const r of reels) {
+  const lines = [['Link', 'Mô tả', 'Ngày đăng', 'Thời lượng (s)', 'Lượt xem', `Tăng (${label})`, 'Lượt thích', 'Bình luận'].join(',')];
+  for (const r of [...reels].sort(byNum(reelSort))) {
     lines.push([r.permalink, r.description, r.created_time && new Date(r.created_time).toISOString(),
-      r.length, r.views, r.growth, r.likes, r.comments].map(cell).join(','));
+      r.length, r.views, r.gain, r.likes, r.comments].map(cell).join(','));
   }
   download(`reels-${currentPage.name}.csv`, '﻿' + lines.join('\r\n'), 'text/csv;charset=utf-8'); // BOM cho Excel
 };

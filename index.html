@@ -33,11 +33,14 @@
         </div>
       </div>
       <p id="status-note" class="muted"></p>
+      <div id="growth-all" class="growth"></div>
       <table id="pages">
         <thead>
           <tr>
-            <th>Page</th><th>Trạng thái</th><th class="num">Reels</th><th class="num">Lượt xem</th>
-            <th class="num">Thích</th><th class="num">Bình luận</th><th>Cập nhật lần cuối</th><th></th>
+            <th>Page</th><th>Trạng thái</th><th class="num" data-sort="count">Reels</th>
+            <th class="num" data-sort="views">Lượt xem</th><th class="num" data-sort="gain">+ Trong kỳ</th>
+            <th class="num" data-sort="likes">Thích</th><th class="num" data-sort="comments">Bình luận</th>
+            <th>Cập nhật lần cuối</th><th></th>
           </tr>
         </thead>
         <tbody></tbody>
@@ -50,11 +53,12 @@
         <h2><button id="back" class="btn">← Quay lại</button> <span id="reels-title"></span></h2>
         <button id="csv" class="btn">Xuất CSV</button>
       </div>
+      <div id="growth-page" class="growth"></div>
       <table id="reels">
         <thead>
           <tr>
             <th data-sort="created_time">Ngày đăng</th><th>Mô tả</th>
-            <th class="num" data-sort="views">Lượt xem</th><th class="num" data-sort="growth">+ 24h</th>
+            <th class="num" data-sort="views">Lượt xem</th><th class="num" data-sort="gain">+ Trong kỳ</th>
             <th class="num" data-sort="likes">Thích</th><th class="num" data-sort="comments">Bình luận</th><th></th>
           </tr>
         </thead>
@@ -63,6 +67,7 @@
     </section>
   </main>
 
+  <script src="/growth.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
