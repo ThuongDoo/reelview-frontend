@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ReelView – Thống kê Reels Fanpage</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header>
+    <h1>ReelView</h1>
+    <div id="userbox"></div>
+  </header>
+
+  <main>
+    <div id="error" class="alert hidden"></div>
+
+    <section id="login" class="hidden card center">
+      <h2>Thống kê Reels các fanpage bạn quản lý</h2>
+      <p>Đăng nhập Facebook và cấp quyền cho các page muốn theo dõi. Hệ thống tự quét lượt xem, lượt thích, bình luận của Reels mỗi ngày.</p>
+      <a class="btn primary" href="/auth/login">Đăng nhập với Facebook</a>
+    </section>
+
+    <section id="dashboard" class="hidden">
+      <div class="toolbar">
+        <h2>Fanpage của bạn <span id="page-count" class="muted"></span></h2>
+        <div>
+          <a class="btn" href="/auth/login" title="Cập nhật danh sách page / quyền">Đồng bộ lại page</a>
+          <button id="scan-all" class="btn primary">Quét tất cả</button>
+        </div>
+      </div>
+      <p id="scanner-note" class="muted"></p>
+      <table id="pages">
+        <thead>
+          <tr>
+            <th>Page</th><th>Trạng thái</th><th class="num">Reels</th><th class="num">Lượt xem</th>
+            <th class="num">Thích</th><th class="num">Bình luận</th><th>Quét lần cuối</th><th></th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <section id="reels-view" class="hidden">
+      <div class="toolbar">
+        <h2><button id="back" class="btn">← Quay lại</button> <span id="reels-title"></span></h2>
+        <a id="csv" class="btn">Xuất CSV</a>
+      </div>
+      <table id="reels">
+        <thead>
+          <tr>
+            <th data-sort="created_time">Ngày đăng</th><th>Mô tả</th>
+            <th class="num" data-sort="views">Lượt xem</th><th class="num" data-sort="likes">Thích</th>
+            <th class="num" data-sort="comments">Bình luận</th><th></th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

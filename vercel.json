@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "https://reelview-api.onrender.com/api/:path*" },
+    { "source": "/auth/:path*", "destination": "https://reelview-api.onrender.com/auth/:path*" }
+  ]
+}
