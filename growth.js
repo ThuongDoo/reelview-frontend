@@ -144,7 +144,7 @@ function renderGrowth(el, { title, data, period, onPeriod }) {
     <div class="chart-wrap" ${showTable ? 'hidden' : ''}></div>
     ${showTable ? tableHtml(data.days) : ''}
     <div class="growth-foot">
-      <span class="note">Lượt xem tăng mỗi ngày, tính từ các lần quét. Ngày không ai mở web được dồn sang ngày quét kế tiếp.</span>
+      <span class="note">Lượt xem tăng mỗi ngày, tính từ các lần đồng bộ. Ngày không đồng bộ được dồn sang lần đồng bộ kế tiếp.</span>
       <button class="linkbtn toggle">${showTable ? 'Xem biểu đồ' : 'Xem dạng bảng'}</button>
     </div>`;
 

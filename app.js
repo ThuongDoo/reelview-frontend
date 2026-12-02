@@ -1,10 +1,8 @@
 // ===================== Cấu hình =====================
-const SCAN_EVERY_MS = 24 * 3600_000; // tự quét lại page sau 24h
 // Mỗi lần quét cập nhật N reels mới nhất (25 reels/lượt gọi -> 100 reels = 4 lượt gọi/page),
 // để lượt xem tăng của cả reels cũ cũng được ghi lại cho biểu đồ tăng trưởng.
 const MAX_REELS_PER_SCAN = 100;
 const CONCURRENCY = 2; // số page quét song song từ trình duyệt này
-const MANUAL_COOLDOWN_MS = 10 * 60_000;
 const HISTORY_DAYS = 120; // lịch sử: mỗi ngày giữ 1 mốc (lần quét cuối trong ngày), tối đa 120 ngày
 
 // ===================== Tiện ích =====================
@@ -106,27 +104,21 @@ const STATUS = {
 };
 
 let serverPages = []; // danh sách page từ server
-const live = new Map(); // pageId -> 'queued' | 'scanning' (chỉ trong phiên này)
-const retryTimers = new Map();
+let syncState = { lastSyncAt: null, nextSyncAt: null, cooldownMs: 30 * 60_000 };
+const live = new Map(); // pageId -> 'queued' | 'scanning' (trong lần đồng bộ đang chạy)
 const queue = [];
 let active = 0;
+let syncTotal = 0;
+let syncDone = 0;
 
 async function getMeta(id) {
   return (await store.get('meta', id)) ?? { id };
-}
-
-function isDue(page, meta) {
-  if (page.status === 'token_invalid' || live.has(page.id)) return false;
-  if (meta.status === 'throttled' || meta.status === 'error') return (meta.retryAt ?? 0) <= Date.now();
-  return !meta.lastScannedAt || Date.now() - meta.lastScannedAt >= SCAN_EVERY_MS;
 }
 
 function enqueue(id) {
   if (live.has(id)) return false;
   live.set(id, 'queued');
   queue.push(id);
-  pump();
-  scheduleRender();
   return true;
 }
 
@@ -140,73 +132,126 @@ function pump() {
       .catch((e) => console.error('scan', id, e))
       .finally(() => {
         active--;
+        syncDone++;
         live.delete(id);
         pump();
         scheduleRender();
+        updateSyncButton();
       });
   }
 }
 
-function retryLater(id, at) {
-  clearTimeout(retryTimers.get(id));
-  const delay = Math.max(at - Date.now(), 1000);
-  if (delay < 2 ** 31 - 1) retryTimers.set(id, setTimeout(() => enqueue(id), delay));
+/** Dừng các page còn chờ trong lần đồng bộ này (vd phiên đồng bộ hết hạn) */
+function stopSync() {
+  for (const id of queue.splice(0)) live.delete(id);
 }
 
 /** Quét 1 page: gọi backend từng lô 25 reels, lưu vào IndexedDB */
 async function scanPage(id) {
   const meta = await getMeta(id);
   meta.firstScannedAt ??= Date.now(); // mốc bắt đầu theo dõi, dùng cho tính tăng trưởng
-  const sinceMs = 0;
   let after = null;
   let count = 0;
-  const fail = async (status, error, retryAt = null) => {
-    await store.put('meta', { ...meta, status, lastError: error, retryAt });
-    if (retryAt) retryLater(id, retryAt);
-  };
+  const fail = (status, error) => store.put('meta', { ...meta, status, lastError: error });
 
   try {
     do {
       const { status, ok, body } = await api(`/api/pages/${id}/reels`, {
         method: 'POST',
-        body: JSON.stringify({ after, sinceMs }),
+        body: JSON.stringify({ after }),
       });
-      if (status === 429) return fail('throttled', body.error, body.retryAt);
+      if (status === 403 && body.code === 'sync_required') {
+        stopSync();
+        return showError(body.error);
+      }
+      if (status === 429) {
+        const when = body.retryAt ? ` (hết giới hạn lúc ${fmtTime(body.retryAt)})` : '';
+        return fail('throttled', body.error + when);
+      }
       if (status === 409) {
         const p = serverPages.find((x) => x.id === id);
         if (p) p.status = 'token_invalid';
         return fail('token_invalid', body.error);
       }
-      if (!ok) return fail('error', body.error || `Lỗi ${status}`, Date.now() + 3600_000);
+      if (!ok) return fail('error', body.error || `Lỗi ${status}`);
 
       await store.saveReels(id, body.reels);
       count += body.reels.length;
       after = body.after;
       scheduleRender();
 
-      // Dữ liệu lô này vẫn hợp lệ nhưng page gần chạm hạn mức -> dừng, quét tiếp sau
+      // Dữ liệu lô này vẫn hợp lệ nhưng page gần chạm hạn mức Meta -> dừng page này
       if (body.throttledUntil) {
-        return fail('throttled', `Gần chạm hạn mức Meta, tiếp tục lúc ${fmtTime(body.throttledUntil)}`, body.throttledUntil);
+        await store.put('meta', { ...meta, status: 'throttled', lastScannedAt: Date.now(),
+          lastError: `Gần chạm hạn mức Meta, chỉ lấy được một phần. Đồng bộ lại sau ${fmtTime(body.throttledUntil)}` });
+        return;
       }
     } while (after && count < MAX_REELS_PER_SCAN);
 
-    await store.put('meta', { ...meta, status: 'ok', lastScannedAt: Date.now(), fullScanned: true, lastError: null, retryAt: null });
+    await store.put('meta', { ...meta, status: 'ok', lastScannedAt: Date.now(), lastError: null });
   } catch (e) {
     if (e.unauth) return location.reload();
-    await fail('error', 'Không kết nối được máy chủ', Date.now() + 15 * 60_000);
+    await fail('error', 'Không kết nối được máy chủ');
   }
 }
 
-async function autoScan() {
-  for (const p of serverPages) {
-    const meta = await getMeta(p.id);
-    if (p.throttled_until > Date.now()) {
-      if (!live.has(p.id)) retryLater(p.id, p.throttled_until);
-      continue;
+/** Người dùng bấm "Đồng bộ dữ liệu": server kiểm tra giới hạn 30 phút rồi mới cho quét */
+async function startSync() {
+  if (live.size) return;
+  $('#sync').disabled = true;
+  try {
+    const { status, ok, body } = await api('/api/sync', { method: 'POST' });
+    if (status === 429) {
+      syncState = body;
+      return alert(`${body.error}. Bạn có thể đồng bộ lại lúc ${fmtTime(body.nextSyncAt)}.`);
     }
-    if (isDue(p, meta)) enqueue(p.id);
+    if (!ok) return alert(body.error || 'Không bắt đầu được đồng bộ');
+    syncState = body;
+    showError('');
+    syncTotal = 0;
+    syncDone = 0;
+    for (const p of serverPages) {
+      if (p.status === 'token_invalid') continue;
+      if (p.throttled_until > Date.now()) {
+        const meta = await getMeta(p.id);
+        await store.put('meta', { ...meta, status: 'throttled', lastError: `Đang chờ hạn mức Meta tới ${fmtTime(p.throttled_until)}` });
+        continue;
+      }
+      if (enqueue(p.id)) syncTotal++;
+    }
+    pump();
+    scheduleRender();
+  } catch (e) {
+    if (e.unauth) return location.reload();
+    alert('Không kết nối được máy chủ');
+  } finally {
+    updateSyncButton();
   }
 }
+
+function updateSyncButton() {
+  const btn = $('#sync');
+  if (!btn) return;
+  if (live.size) {
+    btn.disabled = true;
+    btn.textContent = `Đang đồng bộ… ${syncDone}/${syncTotal}`;
+    return;
+  }
+  const wait = (syncState.nextSyncAt ?? 0) - Date.now();
+  if (wait > 0) {
+    const mm = Math.floor(wait / 60_000);
+    const ss = String(Math.floor((wait % 60_000) / 1000)).padStart(2, '0');
+    btn.disabled = true;
+    btn.textContent = `Đồng bộ lại sau ${mm}:${ss}`;
+  } else {
+    btn.disabled = false;
+    btn.textContent = 'Đồng bộ dữ liệu';
+  }
+}
+
+window.addEventListener('beforeunload', (e) => {
+  if (live.size) e.preventDefault(); // cảnh báo khi rời trang lúc đang đồng bộ
+});
 
 // ===================== Giao diện =====================
 let currentPage = null;
@@ -248,7 +293,8 @@ async function init() {
   try {
     const { ok, body } = await api('/api/me');
     if (!ok) throw new Error(body.error);
-    const { user, server } = body;
+    const { user, server, sync } = body;
+    syncState = sync;
     $('#userbox').innerHTML = `${esc(user.name)} · <a href="#" id="logout">Đăng xuất</a>`;
     $('#logout').onclick = async (e) => {
       e.preventDefault();
@@ -259,8 +305,8 @@ async function init() {
     show('#dashboard');
     serverPages = (await api('/api/pages')).body.pages;
     await renderPages();
-    await autoScan();
-    setInterval(autoScan, 5 * 60_000); // trong lúc mở web, cứ 5 phút kiểm tra page nào đến hạn
+    updateSyncButton();
+    setInterval(updateSyncButton, 1000);
     let resizeTimer;
     window.addEventListener('resize', () => {
       clearTimeout(resizeTimer);
@@ -299,13 +345,15 @@ async function renderPages() {
 
   $('#page-count').textContent = `(${serverPages.length})`;
   const scanning = [...live.values()].filter((v) => v === 'scanning').length;
+  const cooldownMin = Math.round(syncState.cooldownMs / 60_000);
   $('#status-note').textContent = live.size
-    ? `Đang quét ${scanning} page, còn ${live.size - scanning} page chờ. Bạn có thể giữ tab này mở để quét xong.`
-    : 'Mỗi lần mở web, các page quá 24 giờ chưa cập nhật sẽ được quét tự động.';
+    ? `Đang đồng bộ: ${scanning} page đang quét, ${live.size - scanning} page chờ. Giữ tab này mở cho tới khi xong.`
+    : `Bấm "Đồng bộ dữ liệu" để cập nhật số liệu mới nhất. Mỗi lần đồng bộ cách nhau ít nhất ${cooldownMin} phút.` +
+      (syncState.lastSyncAt ? ` Lần gần nhất: ${fmtDate(syncState.lastSyncAt)}.` : '');
 
   const tbody = $('#pages tbody');
   if (!serverPages.length) {
-    tbody.innerHTML = `<tr><td colspan="9" class="muted">Không có page nào. Hãy bấm "Đồng bộ lại page" và chọn các page cần theo dõi khi Facebook hỏi quyền.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="muted">Không có page nào. Hãy bấm "Cập nhật danh sách page" và chọn các page cần theo dõi khi Facebook hỏi quyền.</td></tr>`;
     return;
   }
   const rows = serverPages.map((p) => ({
@@ -319,8 +367,7 @@ async function renderPages() {
   tbody.innerHTML = rows.map((p) => {
     const m = p.meta;
     const status = live.get(p.id) ?? (p.status === 'token_invalid' ? 'token_invalid' : m.status ?? 'never');
-    const tip = status === 'throttled' && m.retryAt ? `${m.lastError || ''} (thử lại lúc ${fmtTime(m.retryAt)})` : m.lastError || '';
-    const busy = live.has(p.id) || status === 'token_invalid';
+    const tip = m.lastError || '';
     return `
     <tr class="clickable" data-id="${esc(p.id)}" data-name="${esc(p.name)}">
       <td><div class="page-cell">${p.picture ? `<img src="${esc(p.picture)}" alt="">` : ''}<span>${esc(p.name)}</span></div></td>
@@ -333,7 +380,6 @@ async function renderPages() {
       <td>${fmtDate(m.lastScannedAt)}</td>
       <td><div class="actions">
         <button class="btn small detail">Chi tiết</button>
-        <button class="btn small scan" data-id="${esc(p.id)}" ${busy ? 'disabled' : ''}>Quét ngay</button>
       </div></td>
     </tr>`;
   }).join('');
@@ -347,33 +393,11 @@ $('#pages thead').addEventListener('click', (e) => {
 });
 
 $('#pages tbody').addEventListener('click', async (e) => {
-  const btn = e.target.closest('button.scan');
-  if (btn) {
-    e.stopPropagation();
-    const meta = await getMeta(btn.dataset.id);
-    if (meta.status === 'throttled' && meta.retryAt > Date.now()) {
-      return alert(`Page đang chờ hạn mức của Meta, sẽ tự quét lại lúc ${fmtTime(meta.retryAt)}.`);
-    }
-    if (meta.lastScannedAt && Date.now() - meta.lastScannedAt < MANUAL_COOLDOWN_MS) {
-      return alert('Page vừa được cập nhật, vui lòng thử lại sau ít phút.');
-    }
-    enqueue(btn.dataset.id);
-    return;
-  }
   const row = e.target.closest('tr[data-id]');
   if (row) openPage(row.dataset.id, row.dataset.name);
 });
 
-$('#scan-all').onclick = async () => {
-  let n = 0;
-  for (const p of serverPages) {
-    const m = await getMeta(p.id);
-    const recent = m.lastScannedAt && Date.now() - m.lastScannedAt < MANUAL_COOLDOWN_MS;
-    const waiting = m.status === 'throttled' && m.retryAt > Date.now();
-    if (p.status !== 'token_invalid' && !recent && !waiting && enqueue(p.id)) n++;
-  }
-  alert(`Đã đưa ${n}/${serverPages.length} page vào hàng đợi. Các page vừa cập nhật, đang chờ hạn mức hoặc cần đăng nhập lại được bỏ qua.`);
-};
+$('#sync').onclick = startSync;
 
 // ----- Xuất / nhập dữ liệu -----
 $('#export').onclick = async () => {

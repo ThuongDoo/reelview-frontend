@@ -17,7 +17,7 @@
 
     <section id="login" class="hidden card center">
       <h2>Thống kê Reels các fanpage bạn quản lý</h2>
-      <p>Đăng nhập Facebook và cấp quyền cho các page muốn theo dõi. Mỗi khi bạn mở web, hệ thống tự cập nhật lượt xem, lượt thích, bình luận của Reels.</p>
+      <p>Đăng nhập Facebook và cấp quyền cho các page muốn theo dõi. Bấm "Đồng bộ dữ liệu" bất cứ lúc nào để cập nhật lượt xem, lượt thích, bình luận của Reels.</p>
       <a class="btn primary" href="/auth/login">Đăng nhập với Facebook</a>
     </section>
 
@@ -25,11 +25,11 @@
       <div class="toolbar">
         <h2>Fanpage của bạn <span id="page-count" class="muted"></span></h2>
         <div>
-          <a class="btn" href="/auth/login" title="Cập nhật danh sách page / quyền">Đồng bộ lại page</a>
+          <a class="btn" href="/auth/login" title="Đăng nhập lại Facebook để thêm/bớt page">Cập nhật danh sách page</a>
           <button id="export" class="btn" title="Tải file sao lưu dữ liệu reels">Xuất dữ liệu</button>
           <button id="import" class="btn" title="Khôi phục từ file sao lưu">Nhập dữ liệu</button>
           <input id="import-file" type="file" accept="application/json" hidden />
-          <button id="scan-all" class="btn primary">Quét tất cả</button>
+          <button id="sync" class="btn primary">Đồng bộ dữ liệu</button>
         </div>
       </div>
       <p id="status-note" class="muted"></p>
