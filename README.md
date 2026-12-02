@@ -2,7 +2,7 @@
 
 Giao diện HTML/JS thuần (không cần build) cho ReelView. Backend: repo `reelview-backend`.
 
-- Dữ liệu reels lưu trong **IndexedDB của trình duyệt**, kèm lịch sử số liệu để tính cột "+ 24h".
+- Dữ liệu reels lưu trong **IndexedDB của trình duyệt**, kèm lịch sử số liệu để tính tăng trưởng.
 - Mỗi lần mở web, các page quá 24 giờ chưa cập nhật sẽ tự quét (2 page cùng lúc, mỗi page 100 reels mới nhất). Nếu Meta giới hạn, page đó tự thử lại đúng giờ.
 - **Tăng trưởng lượt xem** (Hôm nay / 3 / 7 / 30 / 90 ngày): biểu đồ lượt xem tăng mỗi ngày cho tất cả page và cho từng page, cột "+ Trong kỳ" cho page và reel. Lịch sử lưu mỗi ngày 1 mốc, tối đa 120 ngày (`growth.js`).
 - Nút **Xuất dữ liệu / Nhập dữ liệu** để sao lưu hoặc chuyển sang máy khác. Nút **Xuất CSV** để xuất reels của từng page.
