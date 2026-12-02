@@ -377,7 +377,7 @@ async function renderPages() {
   const cooldownMin = Math.round(syncState.cooldownMs / 60_000);
   $('#status-note').textContent = live.size
     ? `Đang đồng bộ: ${scanning} page đang quét, ${live.size - scanning} page chờ. Giữ tab này mở cho tới khi xong.`
-    : `Bấm "Đồng bộ dữ liệu" để cập nhật số liệu mới nhất. Mỗi lần đồng bộ cách nhau ít nhất ${cooldownMin} phút.` +
+    : `Bấm "Đồng bộ dữ liệu" để cập nhật số liệu mới nhất. ${cooldownMin > 0 ? `Mỗi lần đồng bộ cách nhau ít nhất ${cooldownMin} phút.` : "(Chế độ dev: không có thời gian chờ giữa các lần đồng bộ.)"}` +
       (syncState.lastSyncAt ? ` Lần gần nhất: ${fmtDate(syncState.lastSyncAt)}.` : '');
 
   const tbody = $('#pages tbody');
