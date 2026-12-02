@@ -59,7 +59,7 @@ function viewsAtTimes(r, times, trackStart) {
 
 /**
  * @returns {{ days: {start:number, gain:number, total:number, inPeriod:boolean}[],
- *   periodGain:number, totalViews:number, newReels:number, gainByReel:Map, gainByPage:Map }}
+ *   periodGain:number, totalViews:number, periodViews:number, newReels:number, gainByReel:Map, gainByPage:Map }}
  */
 function computeGrowth(reels, trackStarts, periodDays) {
   const now = Date.now();
@@ -77,6 +77,7 @@ function computeGrowth(reels, trackStarts, periodDays) {
   const gainByReel = new Map();
   const gainByPage = new Map();
   let newReels = 0;
+  let periodViews = 0; // tổng lượt xem của các reel đăng trong kỳ
   let totalViews = 0;
 
   for (const r of reels) {
@@ -89,13 +90,17 @@ function computeGrowth(reels, trackStarts, periodDays) {
     gainByReel.set(r.id, g);
     gainByPage.set(r.page_id, (gainByPage.get(r.page_id) ?? 0) + g);
     totalViews += r.views ?? 0;
-    if (r.created_time >= periodStart) newReels++;
+    if (r.created_time >= periodStart) {
+      newReels++;
+      periodViews += r.views ?? 0;
+    }
   }
 
   return {
     days: gains.map((gain, k) => ({ start: times[k], gain, total: totals[k], inPeriod: k >= pIdx })),
     periodGain: gains.slice(pIdx).reduce((a, b) => a + b, 0),
     totalViews,
+    periodViews,
     newReels,
     gainByReel,
     gainByPage,
@@ -138,7 +143,7 @@ function renderGrowth(el, { title, data, period, onPeriod }) {
     </div>
     <div class="tiles">
       <div class="tile hero"><div class="label">Lượt xem tăng · ${periodLabel.toLowerCase()}</div><div class="value">${signed(data.periodGain)}</div></div>
-      <div class="tile"><div class="label">Tổng lượt xem hiện tại</div><div class="value">${nfG.format(data.totalViews)}</div></div>
+      <div class="tile"><div class="label" title="Tổng lượt xem của các reel đăng trong kỳ">Tổng lượt xem · reels đăng ${period === 1 ? "hôm nay" : "trong " + periodLabel}</div><div class="value">${nfG.format(data.periodViews)}</div></div>
       <div class="tile"><div class="label">Reels mới · ${periodLabel.toLowerCase()}</div><div class="value">${nfG.format(data.newReels)}</div></div>
     </div>
     <div class="chart-wrap" ${showTable ? 'hidden' : ''}></div>
