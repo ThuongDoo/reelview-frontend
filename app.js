@@ -73,8 +73,10 @@ const store = (() => {
           const history = prev?.history ?? [];
           const point = { ts, views: cur.views, likes: cur.likes, comments: cur.comments };
           const last = history.at(-1);
-          if (last && new Date(last.ts).toDateString() === new Date(ts).toDateString()) {
-            history[history.length - 1] = point; // cùng ngày -> ghi đè, mỗi ngày 1 mốc
+          // Cùng ngày -> ghi đè mốc cuối (mỗi ngày 1 mốc). Riêng mốc ĐẦU TIÊN luôn được giữ làm mốc gốc,
+          // nếu không lượt xem tăng trong ngày đầu theo dõi sẽ luôn bằng 0.
+          if (history.length > 1 && new Date(last.ts).toDateString() === new Date(ts).toDateString()) {
+            history[history.length - 1] = point;
           } else {
             history.push(point);
           }

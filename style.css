@@ -71,3 +71,4 @@ tr.clickable:hover td { background: #f7f9fc; }
 .growth table { margin-top: 8px; }
 .up { color: var(--ok); }
 .actions { display: flex; gap: 6px; justify-content: flex-end; }
+.chart-empty { height: 120px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 0 24px; color: var(--muted); font-size: 13px; background: #fafbfc; border: 1px dashed var(--border); border-radius: 6px; }

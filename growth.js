@@ -158,7 +158,13 @@ function renderGrowth(el, { title, data, period, onPeriod }) {
     el.dataset.table = showTable ? '' : '1';
     renderGrowth(el, { title, data, period, onPeriod });
   };
-  if (!showTable) drawChart(el.querySelector('.chart-wrap'), data.days);
+  if (showTable) return;
+  const wrap = el.querySelector('.chart-wrap');
+  if (data.days.every((d) => d.gain <= 0)) {
+    wrap.innerHTML = '<div class="chart-empty">Chưa có lượt xem tăng để vẽ biểu đồ. Lần đồng bộ đầu tiên chỉ ghi mốc gốc; từ lần đồng bộ tiếp theo (sau ít nhất 30 phút) sẽ có số liệu tăng, và mỗi ngày đồng bộ sẽ thêm một cột.</div>';
+    return;
+  }
+  drawChart(wrap, data.days);
 }
 
 function tableHtml(days) {
