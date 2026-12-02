@@ -2,6 +2,10 @@
 
 Giao diện HTML/JS thuần (không cần build) cho ReelView. Backend: repo `reelview-backend`.
 
+- Dữ liệu reels lưu trong **IndexedDB của trình duyệt**, kèm lịch sử số liệu để tính cột "+ 24h".
+- Mỗi lần mở web, các page quá 24 giờ chưa cập nhật sẽ tự quét (2 page cùng lúc). Nếu Meta giới hạn, page đó tự thử lại đúng giờ.
+- Nút **Xuất dữ liệu / Nhập dữ liệu** để sao lưu hoặc chuyển sang máy khác. Nút **Xuất CSV** để xuất reels của từng page.
+
 ## Chạy ở máy local
 
 ```bash
@@ -12,13 +16,12 @@ node dev-server.mjs        # mở http://localhost:5173
 
 ## Deploy lên Vercel
 
-1. Sửa `vercel.json`: thay `https://reelview-api.onrender.com` bằng URL thật của service trên Render.
-2. Vercel -> **Add New -> Project** -> import repo này.
-   - Framework Preset: **Other**. Không cần Build Command hay Output Directory.
-3. Lấy URL Vercel (vd `https://reelview.vercel.app`) rồi:
+1. Sửa `vercel.json`: thay `https://reelview-api.onrender.com` bằng URL thật của service trên Render, rồi commit và push.
+2. Vercel -> **Add New -> Project** -> import repo này. Framework Preset: **Other**, không cần Build Command.
+3. Lấy URL Vercel (vd `https://reelview-frontend.vercel.app`) rồi:
    - Điền vào biến `FRONTEND_URL` của backend trên Render.
-   - Thêm `https://reelview.vercel.app/auth/callback` vào *Valid OAuth Redirect URIs* của Facebook App.
+   - Thêm `https://reelview-frontend.vercel.app/auth/callback` vào *Valid OAuth Redirect URIs* của Facebook App.
 
 ## Vì sao proxy thay vì gọi thẳng Render
 
-Trình duyệt chỉ làm việc với domain Vercel, nên cookie đăng nhập là cookie first-party. Gọi thẳng `*.onrender.com` từ domain khác sẽ dùng cookie bên thứ ba, vốn bị Safari, Chrome và chế độ ẩn danh chặn, và cũng phải cấu hình CORS.
+Trình duyệt chỉ làm việc với domain Vercel, nên cookie đăng nhập là first-party. Gọi thẳng `*.onrender.com` từ domain khác sẽ dùng cookie bên thứ ba, vốn bị Safari, Chrome và chế độ ẩn danh chặn, và cũng phải cấu hình CORS.

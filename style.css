@@ -38,4 +38,6 @@ tr.clickable:hover td { background: #f7f9fc; }
 .badge.scanning, .badge.queued { background: #e7f0fe; color: var(--primary); }
 .badge.throttled { background: #fff4e0; color: var(--warn); }
 .badge.error, .badge.token_invalid { background: #fdecea; color: var(--err); }
-#scanner-note { margin: 0 0 12px; }
+#status-note { margin: 0 0 12px; }
+.small { font-size: 12px; margin-top: 12px; }
+.badge.never { background: #eef0f3; color: var(--muted); }

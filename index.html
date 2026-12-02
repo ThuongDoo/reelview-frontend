@@ -17,7 +17,7 @@
 
     <section id="login" class="hidden card center">
       <h2>Thống kê Reels các fanpage bạn quản lý</h2>
-      <p>Đăng nhập Facebook và cấp quyền cho các page muốn theo dõi. Hệ thống tự quét lượt xem, lượt thích, bình luận của Reels mỗi ngày.</p>
+      <p>Đăng nhập Facebook và cấp quyền cho các page muốn theo dõi. Mỗi khi bạn mở web, hệ thống tự cập nhật lượt xem, lượt thích, bình luận của Reels.</p>
       <a class="btn primary" href="/auth/login">Đăng nhập với Facebook</a>
     </section>
 
@@ -26,32 +26,36 @@
         <h2>Fanpage của bạn <span id="page-count" class="muted"></span></h2>
         <div>
           <a class="btn" href="/auth/login" title="Cập nhật danh sách page / quyền">Đồng bộ lại page</a>
+          <button id="export" class="btn" title="Tải file sao lưu dữ liệu reels">Xuất dữ liệu</button>
+          <button id="import" class="btn" title="Khôi phục từ file sao lưu">Nhập dữ liệu</button>
+          <input id="import-file" type="file" accept="application/json" hidden />
           <button id="scan-all" class="btn primary">Quét tất cả</button>
         </div>
       </div>
-      <p id="scanner-note" class="muted"></p>
+      <p id="status-note" class="muted"></p>
       <table id="pages">
         <thead>
           <tr>
             <th>Page</th><th>Trạng thái</th><th class="num">Reels</th><th class="num">Lượt xem</th>
-            <th class="num">Thích</th><th class="num">Bình luận</th><th>Quét lần cuối</th><th></th>
+            <th class="num">Thích</th><th class="num">Bình luận</th><th>Cập nhật lần cuối</th><th></th>
           </tr>
         </thead>
         <tbody></tbody>
       </table>
+      <p class="muted small">Dữ liệu reels được lưu ngay trên trình duyệt này. Nếu đổi máy, đổi trình duyệt hoặc xóa dữ liệu duyệt web, hãy dùng "Xuất dữ liệu" để sao lưu trước.</p>
     </section>
 
     <section id="reels-view" class="hidden">
       <div class="toolbar">
         <h2><button id="back" class="btn">← Quay lại</button> <span id="reels-title"></span></h2>
-        <a id="csv" class="btn">Xuất CSV</a>
+        <button id="csv" class="btn">Xuất CSV</button>
       </div>
       <table id="reels">
         <thead>
           <tr>
             <th data-sort="created_time">Ngày đăng</th><th>Mô tả</th>
-            <th class="num" data-sort="views">Lượt xem</th><th class="num" data-sort="likes">Thích</th>
-            <th class="num" data-sort="comments">Bình luận</th><th></th>
+            <th class="num" data-sort="views">Lượt xem</th><th class="num" data-sort="growth">+ 24h</th>
+            <th class="num" data-sort="likes">Thích</th><th class="num" data-sort="comments">Bình luận</th><th></th>
           </tr>
         </thead>
         <tbody></tbody>

@@ -1,29 +1,222 @@
+// ===================== Cấu hình =====================
+const SCAN_EVERY_MS = 24 * 3600_000; // tự quét lại page sau 24h
+const REFRESH_DAYS = 7; // từ lần 2 chỉ cập nhật reels đăng trong 7 ngày gần nhất
+const MAX_REELS_PER_SCAN = 100;
+const CONCURRENCY = 2; // số page quét song song từ trình duyệt này
+const MANUAL_COOLDOWN_MS = 10 * 60_000;
+const HISTORY_LIMIT = 90; // số mốc lịch sử giữ lại cho mỗi reel
+
+// ===================== Tiện ích =====================
 const $ = (s) => document.querySelector(s);
 const nf = new Intl.NumberFormat('vi-VN');
 const fmtNum = (n) => (n == null ? '—' : nf.format(n));
 const fmtDate = (ms) => (ms ? new Date(ms).toLocaleString('vi-VN', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+const fmtTime = (ms) => new Date(ms).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+function download(filename, content, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type }));
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ===================== IndexedDB (dữ liệu lưu trên máy người dùng) =====================
+const store = (() => {
+  let dbPromise;
+  const open = () =>
+    (dbPromise ??= new Promise((resolve, reject) => {
+      const r = indexedDB.open('reelview', 1);
+      r.onupgradeneeded = () => {
+        const db = r.result;
+        db.createObjectStore('reels', { keyPath: 'id' }).createIndex('page_id', 'page_id');
+        db.createObjectStore('meta', { keyPath: 'id' }); // trạng thái quét của từng page
+      };
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    }));
+  const req = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const done = (t) => new Promise((res, rej) => { t.oncomplete = res; t.onerror = t.onabort = () => rej(t.error); });
+
+  return {
+    async getAll(name) { return req((await open()).transaction(name).objectStore(name).getAll()); },
+    async get(name, key) { return req((await open()).transaction(name).objectStore(name).get(key)); },
+    async reelsOf(pageId) { return req((await open()).transaction('reels').objectStore('reels').index('page_id').getAll(pageId)); },
+    async put(name, value) {
+      const t = (await open()).transaction(name, 'readwrite');
+      t.objectStore(name).put(value);
+      return done(t);
+    },
+    async putMany(name, values) {
+      const t = (await open()).transaction(name, 'readwrite');
+      const s = t.objectStore(name);
+      for (const v of values) s.put(v);
+      return done(t);
+    },
+    /** Lưu reels mới quét, giữ lịch sử số liệu để tính tăng trưởng */
+    async saveReels(pageId, reels) {
+      const t = (await open()).transaction('reels', 'readwrite');
+      const s = t.objectStore('reels');
+      const ts = Date.now();
+      for (const r of reels) {
+        const g = s.get(r.id);
+        g.onsuccess = () => {
+          const prev = g.result;
+          const cur = {
+            ...r,
+            page_id: pageId,
+            views: r.views ?? prev?.views ?? null,
+            likes: r.likes ?? prev?.likes ?? null,
+            comments: r.comments ?? prev?.comments ?? null,
+            updated_at: ts,
+          };
+          const history = prev?.history ?? [];
+          const last = history.at(-1);
+          if (!last || last.views !== cur.views || last.likes !== cur.likes || last.comments !== cur.comments) {
+            history.push({ ts, views: cur.views, likes: cur.likes, comments: cur.comments });
+          }
+          s.put({ ...cur, history: history.slice(-HISTORY_LIMIT) });
+        };
+      }
+      return done(t);
+    },
+  };
+})();
+
+// ===================== API =====================
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    ...opts,
+    headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 401) throw Object.assign(new Error('unauth'), { unauth: true });
+  return { status: res.status, ok: res.ok, body };
+}
+
+// ===================== Trạng thái =====================
 const STATUS = {
-  queued: 'Chờ quét', scanning: 'Đang quét', ok: 'Đã quét', throttled: 'Chờ hạn mức',
-  error: 'Lỗi', token_invalid: 'Cần đăng nhập lại',
+  queued: 'Chờ quét', scanning: 'Đang quét', ok: 'Đã cập nhật', throttled: 'Chờ hạn mức',
+  error: 'Lỗi', token_invalid: 'Cần đăng nhập lại', never: 'Chưa quét',
 };
 
+let serverPages = []; // danh sách page từ server
+const live = new Map(); // pageId -> 'queued' | 'scanning' (chỉ trong phiên này)
+const retryTimers = new Map();
+const queue = [];
+let active = 0;
+
+async function getMeta(id) {
+  return (await store.get('meta', id)) ?? { id };
+}
+
+function isDue(page, meta) {
+  if (page.status === 'token_invalid' || live.has(page.id)) return false;
+  if (meta.status === 'throttled' || meta.status === 'error') return (meta.retryAt ?? 0) <= Date.now();
+  return !meta.lastScannedAt || Date.now() - meta.lastScannedAt >= SCAN_EVERY_MS;
+}
+
+function enqueue(id) {
+  if (live.has(id)) return false;
+  live.set(id, 'queued');
+  queue.push(id);
+  pump();
+  scheduleRender();
+  return true;
+}
+
+function pump() {
+  while (active < CONCURRENCY && queue.length) {
+    const id = queue.shift();
+    active++;
+    live.set(id, 'scanning');
+    scheduleRender();
+    scanPage(id)
+      .catch((e) => console.error('scan', id, e))
+      .finally(() => {
+        active--;
+        live.delete(id);
+        pump();
+        scheduleRender();
+      });
+  }
+}
+
+function retryLater(id, at) {
+  clearTimeout(retryTimers.get(id));
+  const delay = Math.max(at - Date.now(), 1000);
+  if (delay < 2 ** 31 - 1) retryTimers.set(id, setTimeout(() => enqueue(id), delay));
+}
+
+/** Quét 1 page: gọi backend từng lô 25 reels, lưu vào IndexedDB */
+async function scanPage(id) {
+  const meta = await getMeta(id);
+  const sinceMs = meta.fullScanned ? Date.now() - REFRESH_DAYS * 86400_000 : 0;
+  let after = null;
+  let count = 0;
+  const fail = async (status, error, retryAt = null) => {
+    await store.put('meta', { ...meta, status, lastError: error, retryAt });
+    if (retryAt) retryLater(id, retryAt);
+  };
+
+  try {
+    do {
+      const { status, ok, body } = await api(`/api/pages/${id}/reels`, {
+        method: 'POST',
+        body: JSON.stringify({ after, sinceMs }),
+      });
+      if (status === 429) return fail('throttled', body.error, body.retryAt);
+      if (status === 409) {
+        const p = serverPages.find((x) => x.id === id);
+        if (p) p.status = 'token_invalid';
+        return fail('token_invalid', body.error);
+      }
+      if (!ok) return fail('error', body.error || `Lỗi ${status}`, Date.now() + 3600_000);
+
+      await store.saveReels(id, body.reels);
+      count += body.reels.length;
+      after = body.after;
+      scheduleRender();
+
+      // Dữ liệu lô này vẫn hợp lệ nhưng page gần chạm hạn mức -> dừng, quét tiếp sau
+      if (body.throttledUntil) {
+        return fail('throttled', `Gần chạm hạn mức Meta, tiếp tục lúc ${fmtTime(body.throttledUntil)}`, body.throttledUntil);
+      }
+    } while (after && count < MAX_REELS_PER_SCAN);
+
+    await store.put('meta', { ...meta, status: 'ok', lastScannedAt: Date.now(), fullScanned: true, lastError: null, retryAt: null });
+  } catch (e) {
+    if (e.unauth) return location.reload();
+    await fail('error', 'Không kết nối được máy chủ', Date.now() + 15 * 60_000);
+  }
+}
+
+async function autoScan() {
+  for (const p of serverPages) {
+    const meta = await getMeta(p.id);
+    if (p.throttled_until > Date.now()) {
+      if (!live.has(p.id)) retryLater(p.id, p.throttled_until);
+      continue;
+    }
+    if (isDue(p, meta)) enqueue(p.id);
+  }
+}
+
+// ===================== Giao diện =====================
 let currentPage = null;
 let reels = [];
 let sort = { key: 'created_time', dir: -1 };
-let refreshTimer = null;
+let renderTimer = null;
 
-async function api(path, opts) {
-  const res = await fetch(path, opts);
-  if (res.status === 401) throw Object.assign(new Error('unauth'), { unauth: true });
-  return res.json();
+function scheduleRender() {
+  clearTimeout(renderTimer);
+  renderTimer = setTimeout(() => (currentPage ? null : renderPages()), 300);
 }
 
 function showError(msg) {
-  const el = $('#error');
-  el.textContent = msg;
-  el.classList.toggle('hidden', !msg);
+  $('#error').textContent = msg;
+  $('#error').classList.toggle('hidden', !msg);
 }
 
 function show(id) {
@@ -37,55 +230,83 @@ async function init() {
     history.replaceState(null, '', '/');
   }
   try {
-    const { user } = await api('/api/me');
+    const { ok, body } = await api('/api/me');
+    if (!ok) throw new Error(body.error);
+    const { user, server } = body;
     $('#userbox').innerHTML = `${esc(user.name)} · <a href="#" id="logout">Đăng xuất</a>`;
     $('#logout').onclick = async (e) => {
       e.preventDefault();
       await fetch('/auth/logout', { method: 'POST' });
       location.reload();
     };
+    if (server.appPausedUntil) showError(`Ứng dụng đang chạm giới hạn của Meta, tự tiếp tục lúc ${fmtDate(server.appPausedUntil)}`);
     show('#dashboard');
-    loadPages();
-    refreshTimer = setInterval(() => !$('#dashboard').classList.contains('hidden') && loadPages(), 10_000);
+    serverPages = (await api('/api/pages')).body.pages;
+    await renderPages();
+    await autoScan();
+    setInterval(autoScan, 5 * 60_000); // trong lúc mở web, cứ 5 phút kiểm tra page nào đến hạn
   } catch (e) {
     if (e.unauth) show('#login');
-    else showError('Không kết nối được server');
+    else showError('Không kết nối được máy chủ. Máy chủ miễn phí có thể đang khởi động, vui lòng tải lại sau ít phút.');
   }
 }
 
-async function loadPages() {
-  const [{ pages }, { scanner }] = await Promise.all([api('/api/pages'), api('/api/me')]);
-  $('#page-count').textContent = `(${pages.length})`;
-  $('#scanner-note').textContent = scanner.appPausedUntil
-    ? `⚠ Ứng dụng đang chạm giới hạn của Meta, tự tiếp tục lúc ${fmtDate(scanner.appPausedUntil)}`
-    : `Hệ thống tự quét lại mỗi page khoảng 1 lần/ngày. Đang quét: ${scanner.running} page.`;
+async function renderPages() {
+  const [allReels, metas] = await Promise.all([store.getAll('reels'), store.getAll('meta')]);
+  const metaById = new Map(metas.map((m) => [m.id, m]));
+  const agg = new Map();
+  for (const r of allReels) {
+    const a = agg.get(r.page_id) ?? { count: 0, views: 0, likes: 0, comments: 0 };
+    a.count++;
+    a.views += r.views ?? 0;
+    a.likes += r.likes ?? 0;
+    a.comments += r.comments ?? 0;
+    agg.set(r.page_id, a);
+  }
+
+  $('#page-count').textContent = `(${serverPages.length})`;
+  const scanning = [...live.values()].filter((v) => v === 'scanning').length;
+  $('#status-note').textContent = live.size
+    ? `Đang quét ${scanning} page, còn ${live.size - scanning} page chờ. Bạn có thể giữ tab này mở để quét xong.`
+    : 'Mỗi lần mở web, các page quá 24 giờ chưa cập nhật sẽ được quét tự động.';
 
   const tbody = $('#pages tbody');
-  if (!pages.length) {
+  if (!serverPages.length) {
     tbody.innerHTML = `<tr><td colspan="8" class="muted">Không có page nào. Hãy bấm "Đồng bộ lại page" và chọn các page cần theo dõi khi Facebook hỏi quyền.</td></tr>`;
     return;
   }
-  tbody.innerHTML = pages.map((p) => `
+  tbody.innerHTML = serverPages.map((p) => {
+    const m = metaById.get(p.id) ?? {};
+    const a = agg.get(p.id) ?? { count: 0, views: 0, likes: 0, comments: 0 };
+    const status = live.get(p.id) ?? (p.status === 'token_invalid' ? 'token_invalid' : m.status ?? 'never');
+    const tip = status === 'throttled' && m.retryAt ? `${m.lastError || ''} (thử lại lúc ${fmtTime(m.retryAt)})` : m.lastError || '';
+    const busy = live.has(p.id) || status === 'token_invalid';
+    return `
     <tr class="clickable" data-id="${esc(p.id)}" data-name="${esc(p.name)}">
       <td><div class="page-cell">${p.picture ? `<img src="${esc(p.picture)}" alt="">` : ''}<span>${esc(p.name)}</span></div></td>
-      <td><span class="badge ${esc(p.status)}" title="${esc(p.last_error || '')}">${STATUS[p.status] || esc(p.status)}</span></td>
-      <td class="num">${fmtNum(p.reel_count)}</td>
-      <td class="num">${fmtNum(p.total_views)}</td>
-      <td class="num">${fmtNum(p.total_likes)}</td>
-      <td class="num">${fmtNum(p.total_comments)}</td>
-      <td>${fmtDate(p.last_scanned_at)}</td>
-      <td><button class="btn small scan" data-id="${esc(p.id)}" ${['scanning', 'queued', 'token_invalid'].includes(p.status) ? 'disabled' : ''}>Quét ngay</button></td>
-    </tr>`).join('');
+      <td><span class="badge ${esc(status)}" title="${esc(tip)}">${STATUS[status] || esc(status)}</span></td>
+      <td class="num">${fmtNum(a.count)}</td>
+      <td class="num">${fmtNum(a.views)}</td>
+      <td class="num">${fmtNum(a.likes)}</td>
+      <td class="num">${fmtNum(a.comments)}</td>
+      <td>${fmtDate(m.lastScannedAt)}</td>
+      <td><button class="btn small scan" data-id="${esc(p.id)}" ${busy ? 'disabled' : ''}>Quét ngay</button></td>
+    </tr>`;
+  }).join('');
 }
 
 $('#pages tbody').addEventListener('click', async (e) => {
   const btn = e.target.closest('button.scan');
   if (btn) {
     e.stopPropagation();
-    btn.disabled = true;
-    const r = await api(`/api/pages/${btn.dataset.id}/scan`, { method: 'POST' });
-    if (!r.queued) alert(r.message);
-    loadPages();
+    const meta = await getMeta(btn.dataset.id);
+    if (meta.status === 'throttled' && meta.retryAt > Date.now()) {
+      return alert(`Page đang chờ hạn mức của Meta, sẽ tự quét lại lúc ${fmtTime(meta.retryAt)}.`);
+    }
+    if (meta.lastScannedAt && Date.now() - meta.lastScannedAt < MANUAL_COOLDOWN_MS) {
+      return alert('Page vừa được cập nhật, vui lòng thử lại sau ít phút.');
+    }
+    enqueue(btn.dataset.id);
     return;
   }
   const row = e.target.closest('tr[data-id]');
@@ -93,33 +314,67 @@ $('#pages tbody').addEventListener('click', async (e) => {
 });
 
 $('#scan-all').onclick = async () => {
-  const r = await api('/api/scan-all', { method: 'POST' });
-  alert(`Đã đưa ${r.queued}/${r.total} page vào hàng đợi. Các page vừa quét gần đây hoặc đang chờ hạn mức sẽ được bỏ qua.`);
-  loadPages();
+  let n = 0;
+  for (const p of serverPages) {
+    const m = await getMeta(p.id);
+    const recent = m.lastScannedAt && Date.now() - m.lastScannedAt < MANUAL_COOLDOWN_MS;
+    const waiting = m.status === 'throttled' && m.retryAt > Date.now();
+    if (p.status !== 'token_invalid' && !recent && !waiting && enqueue(p.id)) n++;
+  }
+  alert(`Đã đưa ${n}/${serverPages.length} page vào hàng đợi. Các page vừa cập nhật, đang chờ hạn mức hoặc cần đăng nhập lại được bỏ qua.`);
 };
 
+// ----- Xuất / nhập dữ liệu -----
+$('#export').onclick = async () => {
+  const data = { app: 'reelview', version: 1, exportedAt: Date.now(), reels: await store.getAll('reels'), meta: await store.getAll('meta') };
+  download(`reelview-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data), 'application/json');
+};
+$('#import').onclick = () => $('#import-file').click();
+$('#import-file').onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.app !== 'reelview' || !Array.isArray(data.reels)) throw new Error();
+    await store.putMany('reels', data.reels);
+    await store.putMany('meta', data.meta ?? []);
+    alert(`Đã nhập ${data.reels.length} reels.`);
+    renderPages();
+  } catch {
+    alert('File không hợp lệ.');
+  }
+};
+
+// ----- Chi tiết reels của 1 page -----
+function growth24h(r) {
+  const h = r.history ?? [];
+  const cutoff = Date.now() - 24 * 3600_000;
+  const base = [...h].reverse().find((x) => x.ts <= cutoff);
+  return base && r.views != null && base.views != null ? r.views - base.views : null;
+}
+
 async function openPage(id, name) {
-  currentPage = id;
+  currentPage = { id, name };
   $('#reels-title').textContent = name;
-  $('#csv').href = `/api/pages/${id}/reels.csv`;
   show('#reels-view');
-  $('#reels tbody').innerHTML = '<tr><td colspan="6" class="muted">Đang tải…</td></tr>';
-  ({ reels } = await api(`/api/pages/${id}/reels`));
+  reels = (await store.reelsOf(id)).map((r) => ({ ...r, growth: growth24h(r) }));
   renderReels();
 }
 
 function renderReels() {
   const tbody = $('#reels tbody');
   if (!reels.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="muted">Chưa có dữ liệu. Page có thể đang chờ quét.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">Chưa có dữ liệu. Page có thể đang chờ quét.</td></tr>';
     return;
   }
-  const sorted = [...reels].sort((a, b) => ((a[sort.key] ?? -1) - (b[sort.key] ?? -1)) * sort.dir);
+  const sorted = [...reels].sort((a, b) => ((a[sort.key] ?? -Infinity) - (b[sort.key] ?? -Infinity)) * sort.dir || 0);
   tbody.innerHTML = sorted.map((r) => `
     <tr>
       <td>${fmtDate(r.created_time)}</td>
       <td class="desc" title="${esc(r.description)}">${esc(r.description) || '<span class="muted">(không có mô tả)</span>'}</td>
       <td class="num">${fmtNum(r.views)}</td>
+      <td class="num">${r.growth == null ? '—' : (r.growth > 0 ? '+' : '') + fmtNum(r.growth)}</td>
       <td class="num">${fmtNum(r.likes)}</td>
       <td class="num">${fmtNum(r.comments)}</td>
       <td>${r.permalink ? `<a href="${esc(r.permalink)}" target="_blank" rel="noopener">Xem</a>` : ''}</td>
@@ -133,10 +388,20 @@ $('#reels thead').addEventListener('click', (e) => {
   renderReels();
 });
 
+$('#csv').onclick = () => {
+  const cell = (v) => (v == null ? '' : `"${String(v).replace(/"/g, '""')}"`);
+  const lines = [['Link', 'Mô tả', 'Ngày đăng', 'Thời lượng (s)', 'Lượt xem', 'Tăng 24h', 'Lượt thích', 'Bình luận'].join(',')];
+  for (const r of reels) {
+    lines.push([r.permalink, r.description, r.created_time && new Date(r.created_time).toISOString(),
+      r.length, r.views, r.growth, r.likes, r.comments].map(cell).join(','));
+  }
+  download(`reels-${currentPage.name}.csv`, '﻿' + lines.join('\r\n'), 'text/csv;charset=utf-8'); // BOM cho Excel
+};
+
 $('#back').onclick = () => {
   currentPage = null;
   show('#dashboard');
-  loadPages();
+  renderPages();
 };
 
 init();
