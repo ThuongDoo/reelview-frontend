@@ -57,11 +57,23 @@ function viewsAtTimes(r, times, trackStart) {
   return out;
 }
 
+const pad2 = (n) => String(n).padStart(2, '0');
+const ymd = (t) => {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+};
+
 /**
- * @returns {{ days: {start:number, gain:number, total:number, inPeriod:boolean}[],
- *   periodGain:number, totalViews:number, periodViews:number, newReels:number, gainByReel:Map, gainByPage:Map }}
+ * Lượt xem theo ngày cho biểu đồ và các kỳ.
+ *  - Mỗi page: ưu tiên số liệu theo ngày của Facebook (daily: Map pageId -> { 'YYYY-MM-DD': views }).
+ *  - Ngày Facebook chưa có số (hôm nay, vì Facebook chỉ trả ngày đã kết thúc) hoặc page không có
+ *    số liệu theo ngày: dùng lượt xem tăng tính từ các lần đồng bộ (lịch sử từng reel).
+ *  - Cột "+ Trong kỳ" của từng reel luôn tính từ các lần đồng bộ (Facebook không có số theo ngày cho reel).
+ *
+ * @returns {{ days: {start:number, gain:number, inPeriod:boolean}[], periodGain:number,
+ *   periodViews:number, newReels:number, gainByReel:Map, gainByPage:Map, hasDaily:boolean }}
  */
-function computeGrowth(reels, trackStarts, periodDays) {
+function computeGrowth(reels, trackStarts, periodDays, { daily = new Map(), pageIds = null } = {}) {
   const now = Date.now();
   const today = startOfDay(now);
   const chartDays = Math.max(periodDays, 7);
@@ -71,39 +83,50 @@ function computeGrowth(reels, trackStarts, periodDays) {
   times.push(now);
   const pIdx = chartDays - periodDays;
   const periodStart = times[pIdx];
+  const zeros = () => new Array(chartDays).fill(0);
 
-  const gains = new Array(chartDays).fill(0);
-  const totals = new Array(chartDays).fill(0);
+  // 1) Lượt xem tăng theo ngày tính từ lịch sử đồng bộ, gom theo page
+  const snapByPage = new Map();
   const gainByReel = new Map();
-  const gainByPage = new Map();
   let newReels = 0;
   let periodViews = 0; // tổng lượt xem của các reel đăng trong kỳ
-  let totalViews = 0;
-
   for (const r of reels) {
     const v = viewsAtTimes(r, times, trackStarts.get(r.page_id));
-    for (let k = 0; k < chartDays; k++) {
-      gains[k] += v[k + 1] - v[k];
-      totals[k] += v[k + 1];
-    }
-    const g = v[chartDays] - v[pIdx];
-    gainByReel.set(r.id, g);
-    gainByPage.set(r.page_id, (gainByPage.get(r.page_id) ?? 0) + g);
-    totalViews += r.views ?? 0;
+    const pg = snapByPage.get(r.page_id) ?? zeros();
+    for (let k = 0; k < chartDays; k++) pg[k] += v[k + 1] - v[k];
+    snapByPage.set(r.page_id, pg);
+    gainByReel.set(r.id, v[chartDays] - v[pIdx]);
     if (r.created_time >= periodStart) {
       newReels++;
       periodViews += r.views ?? 0;
     }
   }
 
+  // 2) Ghép với số liệu theo ngày của Facebook
+  const keys = times.slice(0, chartDays).map(ymd);
+  const pages = pageIds ?? new Set([...snapByPage.keys(), ...daily.keys()]);
+  const gains = zeros();
+  const gainByPage = new Map();
+  for (const pid of pages) {
+    const d = daily.get(pid);
+    const snap = snapByPage.get(pid) ?? zeros();
+    let sum = 0;
+    for (let k = 0; k < chartDays; k++) {
+      const val = d && keys[k] in d ? d[keys[k]] : snap[k];
+      gains[k] += val;
+      if (k >= pIdx) sum += val;
+    }
+    gainByPage.set(pid, sum);
+  }
+
   return {
-    days: gains.map((gain, k) => ({ start: times[k], gain, total: totals[k], inPeriod: k >= pIdx })),
+    days: gains.map((gain, k) => ({ start: times[k], gain, inPeriod: k >= pIdx })),
     periodGain: gains.slice(pIdx).reduce((a, b) => a + b, 0),
-    totalViews,
     periodViews,
     newReels,
     gainByReel,
     gainByPage,
+    hasDaily: [...pages].some((p) => daily.has(p)),
   };
 }
 
@@ -123,7 +146,6 @@ function niceCeil(v) {
   for (const m of [1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10]) if (m * p >= v) return m * p;
   return 10 * p;
 }
-const pad2 = (n) => String(n).padStart(2, '0');
 const dayLabel = (t) => { const d = new Date(t); return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}`; };
 const dayLong = (t) => new Date(t).toLocaleDateString('vi-VN', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
 
@@ -142,14 +164,16 @@ function renderGrowth(el, { title, data, period, onPeriod }) {
       </div>
     </div>
     <div class="tiles">
-      <div class="tile hero"><div class="label">Lượt xem tăng · ${periodLabel.toLowerCase()}</div><div class="value">${signed(data.periodGain)}</div></div>
+      <div class="tile hero"><div class="label">Lượt xem · ${periodLabel.toLowerCase()}</div><div class="value">${nfG.format(data.periodGain)}</div></div>
       <div class="tile"><div class="label" title="Tổng lượt xem của các reel đăng trong kỳ">Tổng lượt xem · reels đăng ${period === 1 ? "hôm nay" : "trong " + periodLabel}</div><div class="value">${nfG.format(data.periodViews)}</div></div>
       <div class="tile"><div class="label">Reels mới · ${periodLabel.toLowerCase()}</div><div class="value">${nfG.format(data.newReels)}</div></div>
     </div>
     <div class="chart-wrap" ${showTable ? 'hidden' : ''}></div>
     ${showTable ? tableHtml(data.days) : ''}
     <div class="growth-foot">
-      <span class="note">Lượt xem tăng mỗi ngày, tính từ các lần đồng bộ. Ngày không đồng bộ được dồn sang lần đồng bộ kế tiếp.</span>
+      <span class="note">${data.hasDaily
+        ? 'Lượt xem video (gồm reels) mỗi ngày theo số liệu của Facebook. Facebook chỉ có số của ngày đã kết thúc, nên số hôm nay tính từ các lần đồng bộ trong ngày.'
+        : 'Lượt xem tăng mỗi ngày, tính từ các lần đồng bộ.'}</span>
       <button class="linkbtn toggle">${showTable ? 'Xem biểu đồ' : 'Xem dạng bảng'}</button>
     </div>`;
 
@@ -161,15 +185,15 @@ function renderGrowth(el, { title, data, period, onPeriod }) {
   if (showTable) return;
   const wrap = el.querySelector('.chart-wrap');
   if (data.days.every((d) => d.gain <= 0)) {
-    wrap.innerHTML = '<div class="chart-empty">Chưa có lượt xem tăng để vẽ biểu đồ. Lần đồng bộ đầu tiên chỉ ghi mốc gốc; từ lần đồng bộ tiếp theo (sau ít nhất 30 phút) sẽ có số liệu tăng, và mỗi ngày đồng bộ sẽ thêm một cột.</div>';
+    wrap.innerHTML = '<div class="chart-empty">Chưa có số liệu lượt xem trong khoảng này. Bấm "Đồng bộ dữ liệu" để tải số liệu theo ngày từ Facebook.</div>';
     return;
   }
   drawChart(wrap, data.days);
 }
 
 function tableHtml(days) {
-  return `<table><thead><tr><th>Ngày</th><th class="num">Lượt xem tăng</th><th class="num">Tổng lượt xem cuối ngày</th></tr></thead><tbody>
-    ${[...days].reverse().map((d) => `<tr><td>${dayLong(d.start)}</td><td class="num">${signed(d.gain)}</td><td class="num">${nfG.format(d.total)}</td></tr>`).join('')}
+  return `<table><thead><tr><th>Ngày</th><th class="num">Lượt xem</th></tr></thead><tbody>
+    ${[...days].reverse().map((d) => `<tr><td>${dayLong(d.start)}</td><td class="num">${nfG.format(d.gain)}</td></tr>`).join('')}
   </tbody></table>`;
 }
 
@@ -208,7 +232,7 @@ function drawChart(wrap, days) {
     }
   });
 
-  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Biểu đồ lượt xem tăng mỗi ngày">${svg}</svg><div class="tooltip" hidden></div>`;
+  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Biểu đồ lượt xem mỗi ngày">${svg}</svg><div class="tooltip" hidden></div>`;
 
   const tip = wrap.querySelector('.tooltip');
   let hovered = null;
@@ -220,7 +244,7 @@ function drawChart(wrap, days) {
     rect.classList.add('hover');
     const d = days[rect.dataset.i];
     const cx = m.l + band * Number(rect.dataset.i) + band / 2;
-    tip.innerHTML = `${dayLong(d.start)}<br><b>${signed(d.gain)}</b> lượt xem · tổng ${nfG.format(d.total)}`;
+    tip.innerHTML = `${dayLong(d.start)}<br><b>${nfG.format(d.gain)}</b> lượt xem`;
     tip.style.left = `${Math.min(Math.max(cx, 90), W - 90)}px`;
     tip.style.top = `${y(Math.max(d.gain, 0))}px`;
     tip.hidden = false;

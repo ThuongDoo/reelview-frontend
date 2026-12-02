@@ -26,11 +26,16 @@ const store = (() => {
   let dbPromise;
   const open = () =>
     (dbPromise ??= new Promise((resolve, reject) => {
-      const r = indexedDB.open('reelview', 1);
-      r.onupgradeneeded = () => {
+      const r = indexedDB.open('reelview', 2);
+      r.onupgradeneeded = (e) => {
         const db = r.result;
-        db.createObjectStore('reels', { keyPath: 'id' }).createIndex('page_id', 'page_id');
-        db.createObjectStore('meta', { keyPath: 'id' }); // trạng thái quét của từng page
+        if (e.oldVersion < 1) {
+          db.createObjectStore('reels', { keyPath: 'id' }).createIndex('page_id', 'page_id');
+          db.createObjectStore('meta', { keyPath: 'id' }); // trạng thái quét của từng page
+        }
+        if (e.oldVersion < 2) {
+          db.createObjectStore('daily', { keyPath: 'id' }); // lượt xem theo ngày của page: { id, days: { 'YYYY-MM-DD': n } }
+        }
       };
       r.onsuccess = () => resolve(r.result);
       r.onerror = () => reject(r.error);
@@ -157,6 +162,27 @@ async function scanPage(id) {
   const fail = (status, error) => store.put('meta', { ...meta, status, lastError: error });
 
   try {
+    // 1) Lượt xem theo ngày của page (Facebook có sẵn lịch sử 90 ngày)
+    {
+      const { status, ok, body } = await api(`/api/pages/${id}/daily`, { method: 'POST', body: '{}' });
+      if (status === 403 && body.code === 'sync_required') {
+        stopSync();
+        return showError(body.error);
+      }
+      if (status === 409) {
+        const p = serverPages.find((x) => x.id === id);
+        if (p) p.status = 'token_invalid';
+        return fail('token_invalid', body.error);
+      }
+      if (ok) {
+        const prev = (await store.get('daily', id)) ?? { id, days: {} };
+        for (const d of body.days) prev.days[d.date] = d.views;
+        await store.put('daily', { ...prev, metric: body.metric, updatedAt: Date.now() });
+      }
+      // Lỗi khác (vd page không có Insights) không chặn việc lấy reels
+    }
+
+    // 2) Danh sách reels
     do {
       const { status, ok, body } = await api(`/api/pages/${id}/reels`, {
         method: 'POST',
@@ -322,14 +348,15 @@ async function init() {
 
 // ----- Danh sách page + tăng trưởng tổng -----
 async function renderPages() {
-  const [allReels, metas] = await Promise.all([store.getAll('reels'), store.getAll('meta')]);
+  const [allReels, metas, dailies] = await Promise.all([store.getAll('reels'), store.getAll('meta'), store.getAll('daily')]);
   const myIds = new Set(serverPages.map((p) => p.id));
   const mine = allReels.filter((r) => myIds.has(r.page_id));
   const metaById = new Map(metas.map((m) => [m.id, m]));
-  const growth = computeGrowth(mine, trackStartsOf(mine, metas), period);
+  const daily = new Map(dailies.filter((d) => myIds.has(d.id)).map((d) => [d.id, d.days]));
+  const growth = computeGrowth(mine, trackStartsOf(mine, metas), period, { daily, pageIds: myIds });
 
   renderGrowth($('#growth-all'), {
-    title: 'Tăng trưởng lượt xem · tất cả page',
+    title: 'Lượt xem · tất cả page',
     data: growth,
     period,
     onPeriod: setPeriod,
@@ -376,7 +403,7 @@ async function renderPages() {
       <td><span class="badge ${esc(status)}" title="${esc(tip)}">${STATUS[status] || esc(status)}</span></td>
       <td class="num">${fmtNum(p.count)}</td>
       <td class="num">${fmtNum(p.views)}</td>
-      <td class="num">${fmtGain(p.gain)}</td>
+      <td class="num">${fmtNum(p.gain)}</td>
       <td class="num">${fmtNum(p.likes)}</td>
       <td class="num">${fmtNum(p.comments)}</td>
       <td>${fmtDate(m.lastScannedAt)}</td>
@@ -403,7 +430,7 @@ $('#sync').onclick = startSync;
 
 // ----- Xuất / nhập dữ liệu -----
 $('#export').onclick = async () => {
-  const data = { app: 'reelview', version: 1, exportedAt: Date.now(), reels: await store.getAll('reels'), meta: await store.getAll('meta') };
+  const data = { app: 'reelview', version: 2, exportedAt: Date.now(), reels: await store.getAll('reels'), meta: await store.getAll('meta'), daily: await store.getAll('daily') };
   download(`reelview-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data), 'application/json');
 };
 $('#import').onclick = () => $('#import-file').click();
@@ -416,6 +443,7 @@ $('#import-file').onchange = async (e) => {
     if (data.app !== 'reelview' || !Array.isArray(data.reels)) throw new Error();
     await store.putMany('reels', data.reels);
     await store.putMany('meta', data.meta ?? []);
+    await store.putMany('daily', data.daily ?? []);
     alert(`Đã nhập ${data.reels.length} reels.`);
     renderPages();
   } catch {
@@ -436,10 +464,13 @@ function openPage(id, name) {
 async function renderPageDetail() {
   if (!currentPage) return;
   const { id, name } = currentPage;
-  const [pageReels, meta] = await Promise.all([store.reelsOf(id), store.get('meta', id)]);
-  const growth = computeGrowth(pageReels, trackStartsOf(pageReels, meta ? [meta] : []), period);
+  const [pageReels, meta, d] = await Promise.all([store.reelsOf(id), store.get('meta', id), store.get('daily', id)]);
+  const growth = computeGrowth(pageReels, trackStartsOf(pageReels, meta ? [meta] : []), period, {
+    daily: d ? new Map([[id, d.days]]) : new Map(),
+    pageIds: new Set([id]),
+  });
   renderGrowth($('#growth-page'), {
-    title: `Tăng trưởng lượt xem · ${esc(name)}`,
+    title: `Lượt xem · ${esc(name)}`,
     data: growth,
     period,
     onPeriod: setPeriod,

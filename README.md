@@ -4,7 +4,7 @@ Giao diện HTML/JS thuần (không cần build) cho ReelView. Backend: repo `re
 
 - Dữ liệu reels lưu trong **IndexedDB của trình duyệt**, kèm lịch sử số liệu để tính tăng trưởng.
 - **Không tự quét.** Người dùng bấm "Đồng bộ dữ liệu" để cập nhật (2 page cùng lúc, mỗi page 100 reels mới nhất). Mỗi lần cách nhau ít nhất 30 phút, server kiểm tra (`POST /api/sync`) nên không spam được.
-- **Tăng trưởng lượt xem** (Hôm nay / 3 / 7 / 30 / 90 ngày): biểu đồ lượt xem tăng mỗi ngày cho tất cả page và cho từng page, cột "+ Trong kỳ" cho page và reel. Lịch sử lưu mỗi ngày 1 mốc, tối đa 120 ngày (`growth.js`).
+- **Lượt xem theo ngày** (Hôm nay / 3 / 7 / 30 / 90 ngày): lấy từ số liệu theo ngày của Facebook (`page_video_views`, có sẵn 90 ngày lịch sử). Riêng hôm nay và cột "+ Trong kỳ" của từng reel tính từ các lần đồng bộ (`growth.js`).
 - Nút **Xuất dữ liệu / Nhập dữ liệu** để sao lưu hoặc chuyển sang máy khác. Nút **Xuất CSV** để xuất reels của từng page.
 
 ## Chạy ở máy local
